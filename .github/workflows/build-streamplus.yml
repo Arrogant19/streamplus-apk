@@ -1,0 +1,806 @@
+name: Generate Zip & Build StreamPlus APK
+​on:
+push:
+branches: [ main, master ]
+workflow_dispatch:
+​jobs:
+build:
+runs-on: ubuntu-latest
+steps:
+- name: Checkout Repository
+uses: actions/checkout@v4
+​- name: Generate Proyek StreamPlus Android
+run: |
+mkdir -p .github/workflows app/src/main/java/com/streamplus/app app/src/main/res/values gradle/wrapper
+​cat << 'EOF' > gradle/wrapper/gradle-wrapper.properties
+distributionBase=GRADLE_USER_HOME
+distributionPath=wrapper/dists
+distributionUrl=https://services.gradle.org/distributions/gradle-8.9-bin.zip
+networkTimeout=10000
+validateDistributionUrl=true
+zipStoreBase=GRADLE_USER_HOME
+zipStorePath=wrapper/dists
+EOF
+​cat << 'EOF' > settings.gradle.kts
+pluginManagement {
+repositories {
+google()
+mavenCentral()
+gradlePluginPortal()
+}
+}
+dependencyResolutionManagement {
+repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+repositories {
+google()
+mavenCentral()
+maven { url = uri("https://jitpack.io") }
+}
+}
+rootProject.name = "StreamPlus"
+include(":app")
+EOF
+​cat << 'EOF' > build.gradle.kts
+plugins {
+id("com.android.application") version "8.7.3" apply false
+id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+id("org.jetbrains.kotlin.plugin.compose") version "2.0.21" apply false
+}
+EOF
+​cat << 'EOF' > gradle.properties
+org.gradle.jvmargs=-Xmx3072m -Dfile.encoding=UTF-8
+android.useAndroidX=true
+kotlin.code.style=official
+android.nonTransitiveRClass=true
+EOF
+​cat << 'EOF' > app/build.gradle.kts
+plugins {
+id("com.android.application")
+id("org.jetbrains.kotlin.android")
+id("org.jetbrains.kotlin.plugin.compose")
+}
+​android {
+namespace = "com.streamplus.app"
+compileSdk = 35
+​defaultConfig {
+applicationId = "com.streamplus.app"
+minSdk = 24
+targetSdk = 35
+versionCode = 10
+versionName = "2.0.0"
+​ndk {
+abiFilters += listOf("arm64-v8a")
+}
+}
+​buildTypes {
+release {
+isMinifyEnabled = false
+proguardFiles(
+getDefaultProguardFile("proguard-android-optimize.txt"),
+"proguard-rules.pro"
+)
+}
+}
+​compileOptions {
+sourceCompatibility = JavaVersion.VERSION_17
+targetCompatibility = JavaVersion.VERSION_17
+}
+​kotlinOptions {
+jvmTarget = "17"
+}
+​buildFeatures {
+compose = true
+}
+​packaging {
+jniLibs {
+useLegacyPackaging = true
+}
+resources {
+excludes += "/META-INF/{AL2.0,LGPL2.1}"
+}
+}
+}
+​dependencies {
+val composeBom = platform("androidx.compose:compose-bom:2024.10.01")
+implementation(composeBom)
+implementation("androidx.core:core-ktx:1.15.0")
+implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+implementation("androidx.activity:activity-compose:1.9.3")
+implementation("androidx.compose.ui:ui")
+implementation("androidx.compose.ui:ui-graphics")
+implementation("androidx.compose.material3:material3")
+implementation("androidx.compose.material:material-icons-extended")
+​implementation("androidx.media3:media3-exoplayer:1.4.1")
+implementation("androidx.media3:media3-session:1.4.1")
+implementation("androidx.media3:media3-common:1.4.1")
+​implementation("io.github.junkfood02.youtubedl-android:library:0.17.2")
+implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.17.2")
+​implementation("io.coil-kt:coil-compose:2.7.0")
+implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+}
+EOF
+​cat << 'EOF' > app/src/main/res/values/strings.xml
+<resources>
+<string name="app_name">StreamPlus</string>
+</resources>
+EOF
+​cat << 'EOF' > app/src/main/AndroidManifest.xml
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+​<uses-permission android:name="android.permission.INTERNET" />
+<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+<uses-permission android:name="android.permission.WAKE_LOCK" />
+​<application
+android:name=".StreamApp"
+android:allowBackup="true"
+android:extractNativeLibs="true"
+android:label="@string/app_name"
+android:supportsRtl="true"
+android:theme="@android:style/Theme.Material.NoActionBar"
+android:usesCleartextTraffic="true">
+​<activity
+android:name=".MainActivity"
+android:exported="true"
+android:launchMode="singleTop">
+<intent-filter>
+<action android:name="android.intent.action.MAIN" />
+<category android:name="android.intent.category.LAUNCHER" />
+</intent-filter>
+</activity>
+​<service
+android:name=".PlaybackService"
+android:exported="true"
+android:foregroundServiceType="mediaPlayback">
+<intent-filter>
+<action android:name="androidx.media3.session.MediaSessionService" />
+</intent-filter>
+</service>
+</application>
+</manifest>
+EOF
+​cat << 'EOF' > app/src/main/java/com/streamplus/app/StreamApp.kt
+package com.streamplus.app
+​import android.app.Application
+import android.util.Log
+import com.yausername.ffmpeg.FFmpeg
+import com.yausername.youtubedl_android.YoutubeDL
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+​class StreamApp : Application() {
+companion object {
+@Volatile
+var isEngineReady: Boolean = false
+private set
+}
+​private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+​override fun onCreate() {
+super.onCreate()
+appScope.launch {
+try {
+YoutubeDL.getInstance().init(this@StreamApp)
+FFmpeg.getInstance().init(this@StreamApp)
+isEngineReady = true
+runCatching {
+YoutubeDL.getInstance().updateYoutubeDL(this@StreamApp, YoutubeDL.UpdateChannel.STABLE)
+}
+} catch (e: Exception) {
+Log.e("StreamPlus", "Gagal inisialisasi engine: ${e.message}", e)
+}
+}
+}
+}
+EOF
+​cat << 'EOF' > app/src/main/java/com/streamplus/app/PlaybackService.kt
+package com.streamplus.app
+​import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+​class PlaybackService : MediaSessionService() {
+private var mediaSession: MediaSession? = null
+​override fun onCreate() {
+super.onCreate()
+val audioAttributes = AudioAttributes.Builder()
+.setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+.setUsage(C.USAGE_MEDIA)
+.build()
+​val player = ExoPlayer.Builder(this)
+.setAudioAttributes(audioAttributes, true)
+.setHandleAudioBecomingNoisy(true)
+.build()
+​mediaSession = MediaSession.Builder(this, player).build()
+}
+​override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
+return mediaSession
+}
+​override fun onDestroy() {
+mediaSession?.run {
+player.release()
+release()
+mediaSession = null
+}
+super.onDestroy()
+}
+}
+EOF
+​cat << 'EOF' > app/src/main/java/com/streamplus/app/MusicEngine.kt
+package com.streamplus.app
+​import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
+​data class TrackItem(
+val id: String,
+val title: String,
+val artist: String,
+val durationSec: Int,
+val viewCount: Long,
+val uploadTimestamp: Long,
+val artworkUrl: String
+)
+​data class LyricLine(
+val timeMs: Long,
+val text: String
+)
+​object MusicEngine {
+private data class CachedStream(val url: String, val expiresAt: Long)
+private val streamCache = ConcurrentHashMap<String, CachedStream>()
+​suspend fun searchTracks(query: String): List<TrackItem> = withContext(Dispatchers.IO) {
+if (query.isBlank()) return@withContext emptyList()
+val request = YoutubeDLRequest("ytsearch15:$query").apply {
+addOption("--dump-json")
+addOption("--flat-playlist")
+addOption("--no-warnings")
+}
+val response = YoutubeDL.getInstance().execute(request)
+val results = mutableListOf<TrackItem>()
+​response.out.lines().filter { it.isNotBlank() }.forEach { line ->
+runCatching {
+val json = JSONObject(line)
+val id = json.optString("id")
+if (id.isNotEmpty()) {
+val title = json.optString("title", "Tanpa Judul")
+val artist = json.optString("uploader", json.optString("channel", "YouTube"))
+val duration = json.optInt("duration", 0)
+val views = json.optLong("view_count", 0L)
+val ts = json.optLong("timestamp", 0L)
+val thumb = "https://i.ytimg.com/vi/$id/hqdefault.jpg"
+results.add(TrackItem(id, title, artist, duration, views, ts, thumb))
+}
+}
+}
+results
+}
+​suspend fun resolveAudioStreamUrl(videoId: String): String = withContext(Dispatchers.IO) {
+val cached = streamCache[videoId]
+if (cached != null && System.currentTimeMillis() < cached.expiresAt) {
+return@withContext cached.url
+}
+​val request = YoutubeDLRequest("https://www.youtube.com/watch?v=$videoId").apply {
+addOption("-f", "bestaudio[ext=m4a]/bestaudio")
+addOption("--get-url")
+addOption("--no-playlist")
+addOption("--no-warnings")
+}
+val response = YoutubeDL.getInstance().execute(request)
+val directUrl = response.out.lines().firstOrNull { it.startsWith("http") }
+?: throw IllegalStateException("URL audio tidak ditemukan")
+​streamCache[videoId] = CachedStream(directUrl, System.currentTimeMillis() + 3 * 3600 * 1000L)
+directUrl
+}
+​suspend fun fetchLyrics(rawTitle: String): List<LyricLine> = withContext(Dispatchers.IO) {
+val cleaned = rawTitle
+.replace(Regex("\(official.?\)|\[official.?\]|\(lyrics.?\)|\[lyrics.?\]|official video|official music video", RegexOption.IGNORE_CASE), "")
+.trim()
+val encoded = URLEncoder.encode(cleaned, "UTF-8")
+val conn = (URL("https://lrclib.net/api/search?q=$encoded").openConnection() as HttpURLConnection).apply {
+connectTimeout = 8000
+readTimeout = 8000
+}
+​runCatching {
+val body = conn.inputStream.bufferedReader().use { it.readText() }
+val arr = JSONArray(body)
+if (arr.length() == 0) return@runCatching emptyList<LyricLine>()
+​var syncedLrc = ""
+for (i in 0 until arr.length()) {
+val obj = arr.getJSONObject(i)
+val lrc = obj.optString("syncedLyrics", "")
+if (lrc.isNotBlank()) {
+syncedLrc = lrc
+break
+}
+}
+​if (syncedLrc.isNotBlank()) {
+parseLrc(syncedLrc)
+} else {
+val plain = arr.getJSONObject(0).optString("plainLyrics", "")
+plain.lines().filter { it.isNotBlank() }.map { LyricLine(0L, it) }
+}
+}.getOrDefault(emptyList())
+}
+​private fun parseLrc(lrc: String): List<LyricLine> {
+val regex = Regex("\[(\d{2}):(\d{2})\.(\d{2,3})\]")
+return lrc.lines().mapNotNull { line ->
+val match = regex.find(line) ?: return@mapNotNull null
+val min = match.groupValues[1].toLongOrNull() ?: 0L
+val sec = match.groupValues[2].toLongOrNull() ?: 0L
+val ms = match.groupValues[3].padEnd(3, '0').toLongOrNull() ?: 0L
+val text = line.replace(regex, "").trim()
+if (text.isEmpty()) null else LyricLine(min * 60_000 + sec * 1000 + ms, text)
+}
+}
+}
+EOF
+​cat << 'EOF' > app/src/main/java/com/streamplus/app/MainActivity.kt
+package com.streamplus.app
+​import android.content.ComponentName
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import coil.compose.AsyncImage
+import com.google.common.util.concurrent.MoreExecutors
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+​val IosRed = Color(0xFFFA2D48)
+val IosDarkBg = Color(0xFF0B0B0F)
+val IosCardBg = Color(0xFF16161E)
+​class MainActivity : ComponentActivity() {
+override fun onCreate(savedInstanceState: Bundle?) {
+super.onCreate(savedInstanceState)
+setContent {
+MaterialTheme(
+colorScheme = darkColorScheme(
+primary = IosRed,
+background = IosDarkBg,
+surface = IosCardBg,
+onBackground = Color.White,
+onSurface = Color.White
+)
+) {
+StreamPlusAppScreen()
+}
+}
+}
+}
+​@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun StreamPlusAppScreen() {
+val context = LocalContext.current
+val scope = rememberCoroutineScope()
+​var controller by remember { mutableStateOf<MediaController?>(null) }
+var searchQuery by remember { mutableStateOf("") }
+var isSearching by remember { mutableStateOf(false) }
+var statusMessage by remember { mutableStateOf("Siap memutar lagu penuh") }
+​var rawTracks by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
+var sortOption by remember { mutableStateOf("relevance") }
+var durationFilter by remember { mutableStateOf("all") }
+​var currentTrack by remember { mutableStateOf<TrackItem?>(null) }
+var isPlaying by remember { mutableStateOf(false) }
+var currentPosMs by remember { mutableLongStateOf(0L) }
+var durationMs by remember { mutableLongStateOf(0L) }
+​var showLyricsSheet by remember { mutableStateOf(false) }
+var lyricsList by remember { mutableStateOf<List<LyricLine>>(emptyList()) }
+​DisposableEffect(Unit) {
+val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+val future = MediaController.Builder(context, token).buildAsync()
+future.addListener({
+val mc = future.get()
+controller = mc
+mc.addListener(object : Player.Listener {
+override fun onIsPlayingChanged(playing: Boolean) {
+isPlaying = playing
+}
+})
+}, MoreExecutors.directExecutor())
+​onDispose {
+MediaController.releaseFuture(future)
+}
+}
+​LaunchedEffect(controller, isPlaying) {
+while (true) {
+controller?.let {
+currentPosMs = it.currentPosition.coerceAtLeast(0L)
+durationMs = it.duration.coerceAtLeast(0L)
+}
+delay(500)
+}
+}
+​val displayedTracks = remember(rawTracks, sortOption, durationFilter) {
+val filtered = when (durationFilter) {
+"song" -> rawTracks.filter { it.durationSec in 1..600 }
+"album" -> rawTracks.filter { it.durationSec > 600 }
+else -> rawTracks
+}
+when (sortOption) {
+"views" -> filtered.sortedByDescending { it.viewCount }
+"newest" -> filtered.sortedByDescending { it.uploadTimestamp }
+"dur_asc" -> filtered.sortedBy { it.durationSec }
+"dur_desc" -> filtered.sortedByDescending { it.durationSec }
+else -> filtered
+}
+}
+​fun triggerSearch(q: String) {
+if (q.isBlank()) return
+scope.launch {
+isSearching = true
+statusMessage = "Mencari "$q"..."
+try {
+val res = MusicEngine.searchTracks(q)
+rawTracks = res
+statusMessage = "Ditemukan ${res.size} lagu"
+} catch (e: Exception) {
+statusMessage = "Gagal mencari: ${e.message}"
+} finally {
+isSearching = false
+}
+}
+}
+​fun playTrack(track: TrackItem) {
+scope.launch {
+currentTrack = track
+statusMessage = "Memuat audio penuh: ${track.title}..."
+lyricsList = emptyList()
+launch {
+lyricsList = MusicEngine.fetchLyrics(track.title)
+}
+try {
+val streamUrl = MusicEngine.resolveAudioStreamUrl(track.id)
+val metadata = MediaMetadata.Builder()
+.setTitle(track.title)
+.setArtist(track.artist)
+.setArtworkUri(Uri.parse(track.artworkUrl))
+.build()
+val mediaItem = MediaItem.Builder()
+.setUri(streamUrl)
+.setMediaId(track.id)
+.setMediaMetadata(metadata)
+.build()
+​controller?.apply {
+setMediaItem(mediaItem)
+prepare()
+play()
+}
+statusMessage = "Memutar: ${track.title}"
+} catch (e: Exception) {
+statusMessage = "Gagal memutar audio: ${e.message}"
+}
+}
+}
+​Scaffold(
+containerColor = IosDarkBg,
+topBar = {
+Column(
+modifier = Modifier
+.fillMaxWidth()
+.background(IosDarkBg)
+.statusBarsPadding()
+.padding(horizontal = 16.dp, vertical = 10.dp)
+) {
+Row(
+verticalAlignment = Alignment.CenterVertically,
+horizontalArrangement = Arrangement.SpaceBetween,
+modifier = Modifier.fillMaxWidth()
+) {
+Row(verticalAlignment = Alignment.CenterVertically) {
+Box(
+contentAlignment = Alignment.Center,
+modifier = Modifier
+.size(34.dp)
+.clip(RoundedCornerShape(10.dp))
+.background(IosRed)
+) {
+Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = Color.White)
+}
+Spacer(Modifier.width(10.dp))
+Text("StreamPlus", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+}
+Text(
+text = if (StreamApp.isEngineReady) "Engine Siap" else "Memuat Engine...",
+fontSize = 11.sp,
+color = if (StreamApp.isEngineReady) Color(0xFF34D399) else Color(0xFFFBBF24),
+fontWeight = FontWeight.SemiBold
+)
+}
+​Spacer(Modifier.height(10.dp))
+​Row(verticalAlignment = Alignment.CenterVertically) {
+OutlinedTextField(
+value = searchQuery,
+onValueChange = { searchQuery = it },
+placeholder = { Text("Cari lagu atau artis...", fontSize = 14.sp) },
+singleLine = true,
+shape = RoundedCornerShape(16.dp),
+modifier = Modifier.weight(1f)
+)
+Spacer(Modifier.width(8.dp))
+Button(
+onClick = { triggerSearch(searchQuery) },
+enabled = !isSearching,
+shape = RoundedCornerShape(16.dp),
+colors = ButtonDefaults.buttonColors(containerColor = IosRed),
+contentPadding = PaddingValues(horizontal = 18.dp, vertical = 15.dp)
+) {
+Text(if (isSearching) "..." else "Cari", fontWeight = FontWeight.Bold)
+}
+}
+​Spacer(Modifier.height(8.dp))
+​Row(
+modifier = Modifier
+.fillMaxWidth()
+.horizontalScroll(rememberScrollState()),
+horizontalArrangement = Arrangement.spacedBy(6.dp)
+) {
+listOf("Pop Indonesia", "Lofi Chill", "Acoustic", "Jazz").forEach { genre ->
+FilterChip(
+selected = false,
+onClick = {
+searchQuery = genre
+triggerSearch(genre)
+},
+label = { Text(genre, fontSize = 12.sp) }
+)
+}
+}
+​Row(
+modifier = Modifier
+.fillMaxWidth()
+.horizontalScroll(rememberScrollState()),
+horizontalArrangement = Arrangement.spacedBy(6.dp)
+) {
+listOf(
+"relevance" to "Relevansi",
+"views" to "Terpopuler",
+"newest" to "Terbaru",
+"dur_asc" to "Terpendek"
+).forEach { (key, label) ->
+FilterChip(
+selected = sortOption == key,
+onClick = { sortOption = key },
+label = { Text(label, fontSize = 11.sp) }
+)
+}
+listOf(
+"all" to "Semua",
+"song" to "Lagu (<10m)",
+"album" to "Album (>10m)"
+).forEach { (key, label) ->
+FilterChip(
+selected = durationFilter == key,
+onClick = { durationFilter = key },
+label = { Text(label, fontSize = 11.sp) }
+)
+}
+}
+}
+},
+bottomBar = {
+currentTrack?.let { track ->
+Surface(
+color = IosCardBg,
+shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+tonalElevation = 8.dp,
+modifier = Modifier
+.fillMaxWidth()
+.navigationBarsPadding()
+) {
+Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+val progress = if (durationMs > 0) currentPosMs.toFloat() / durationMs.toFloat() else 0f
+Slider(
+value = progress.coerceIn(0f, 1f),
+onValueChange = { pct ->
+if (durationMs > 0) controller?.seekTo((pct * durationMs).toLong())
+},
+colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = IosRed),
+modifier = Modifier.height(22.dp)
+)
+Row(
+verticalAlignment = Alignment.CenterVertically,
+modifier = Modifier.fillMaxWidth()
+) {
+AsyncImage(
+model = track.artworkUrl,
+contentDescription = null,
+contentScale = ContentScale.Crop,
+modifier = Modifier
+.size(46.dp)
+.clip(RoundedCornerShape(12.dp))
+)
+Spacer(Modifier.width(12.dp))
+Column(modifier = Modifier.weight(1f)) {
+Text(track.title, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+Text(track.artist, color = Color.Gray, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+}
+IconButton(onClick = { showLyricsSheet = true }) {
+Icon(Icons.Rounded.Lyrics, contentDescription = "Lirik", tint = Color.White)
+}
+IconButton(
+onClick = {
+controller?.let { if (it.isPlaying) it.pause() else it.play() }
+},
+modifier = Modifier
+.size(44.dp)
+.clip(CircleShape)
+.background(IosRed)
+) {
+Icon(
+imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+contentDescription = "Play/Pause",
+tint = Color.White
+)
+}
+}
+}
+}
+}
+}
+) { padding ->
+Column(
+modifier = Modifier
+.fillMaxSize()
+.padding(padding)
+.padding(horizontal = 16.dp)
+) {
+Text(statusMessage, fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(vertical = 6.dp))
+​LazyColumn(
+verticalArrangement = Arrangement.spacedBy(8.dp),
+contentPadding = PaddingValues(bottom = 120.dp)
+) {
+itemsIndexed(displayedTracks) { _, track ->
+val active = currentTrack?.id == track.id
+Row(
+verticalAlignment = Alignment.CenterVertically,
+modifier = Modifier
+.fillMaxWidth()
+.clip(RoundedCornerShape(16.dp))
+.background(if (active) IosRed.copy(alpha = 0.18f) else IosCardBg)
+.clickable { playTrack(track) }
+.padding(10.dp)
+) {
+AsyncImage(
+model = track.artworkUrl,
+contentDescription = null,
+contentScale = ContentScale.Crop,
+modifier = Modifier
+.size(52.dp)
+.clip(RoundedCornerShape(12.dp))
+)
+Spacer(Modifier.width(12.dp))
+Column(modifier = Modifier.weight(1f)) {
+Text(
+text = track.title,
+fontWeight = FontWeight.SemiBold,
+fontSize = 14.sp,
+color = if (active) IosRed else Color.White,
+maxLines = 1,
+overflow = TextOverflow.Ellipsis
+)
+Text(
+text = "{track.artist} •{formatSeconds(track.durationSec)}",
+fontSize = 12.sp,
+color = Color.Gray,
+maxLines = 1,
+overflow = TextOverflow.Ellipsis
+)
+if (track.viewCount > 0) {
+Text(
+text = "${formatViewsCompact(track.viewCount)} ditonton",
+fontSize = 11.sp,
+color = Color(0xFF94A3B8)
+)
+}
+}
+}
+}
+}
+}
+​if (showLyricsSheet) {
+ModalBottomSheet(
+onDismissRequest = { showLyricsSheet = false },
+containerColor = IosCardBg
+) {
+Column(
+modifier = Modifier
+.fillMaxWidth()
+.heightIn(min = 260.dp, max = 460.dp)
+.padding(horizontal = 20.dp, vertical = 12.dp)
+) {
+Text("Lirik Lagu (LRCLIB)", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = IosRed)
+Spacer(Modifier.height(12.dp))
+if (lyricsList.isEmpty()) {
+Text("Lirik tidak tersedia untuk lagu ini.", color = Color.Gray, fontSize = 14.sp)
+} else {
+LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+itemsIndexed(lyricsList) { _, line ->
+val isCurrentLine = line.timeMs > 0 && currentPosMs >= line.timeMs
+Text(
+text = line.text,
+fontSize = 15.sp,
+fontWeight = if (isCurrentLine) FontWeight.Bold else FontWeight.Normal,
+color = if (isCurrentLine) IosRed else Color.LightGray,
+modifier = Modifier.clickable {
+if (line.timeMs > 0) controller?.seekTo(line.timeMs)
+}
+)
+}
+}
+}
+}
+}
+}
+}
+}
+​private fun formatSeconds(sec: Int): String {
+if (sec <= 0) return "0:00"
+val m = sec / 60
+val s = sec % 60
+return "m:{if (s < 10) "0" else ""}$s"
+}
+​private fun formatViewsCompact(views: Long): String = when {
+views >= 1_000_000_000 -> "{views / 1_000_000_000} M"
+views >= 1_000_000 -> "{views / 1_000_000} jt"
+views >= 1_000 -> "${views / 1_000} rb"
+else -> "$views"
+}
+EOF
+​- name: Bungkus Kode Proyek ke File Zip
+run: zip -r StreamPlus-Source.zip app build.gradle.kts settings.gradle.kts gradle.properties gradle
+​- name: Upload File Zip Kode Sumber
+uses: actions/upload-artifact@v4
+with:
+name: StreamPlus-Source-ZIP
+path: StreamPlus-Source.zip
+​- name: Set up JDK 17
+uses: actions/setup-java@v4
+with:
+java-version: '17'
+distribution: 'temurin'
+​- name: Setup Gradle
+uses: gradle/actions/setup-gradle@v4
+with:
+gradle-version: '8.9'
+​- name: Build StreamPlus APK
+run: gradle assembleDebug --no-daemon
+​- name: Upload File APK Siap Instal
+uses: actions/upload-artifact@v4
+with:
+name: StreamPlus-v2.0.0-APK
+path: app/build/outputs/apk/debug/app-debug.apk
